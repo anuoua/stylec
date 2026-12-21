@@ -9,7 +9,10 @@ const SRC = ".button { color: red; } .icon { width: 16px; }";
 async function loadCompiled(source: string) {
   const { code } = compile(source);
   const file = join(import.meta.dirname, "__fixture__.ts");
-  writeFileSync(file, code);
+  writeFileSync(
+    file,
+    code.replace("@stylec/content-mapper/runtime", "../../content-mapper/dist/runtime.js"),
+  );
   try {
     return await import(file + "?t=" + Date.now());
   } finally {
@@ -59,4 +62,21 @@ test("override only touches classes named in the patch", async () => {
   assert.ok(v.css.includes("." + v.classes.icon + "{width:32px;}"));
   // no spurious green rule
   assert.ok(!v.css.includes("color:green"));
+});
+
+test("js output can be imported directly as a module", async () => {
+  const { code } = compile(SRC, { format: "js" });
+  const file = join(import.meta.dirname, "__fixture_js__.mjs");
+  writeFileSync(
+    file,
+    code.replace("@stylec/content-mapper/runtime", "../../content-mapper/dist/runtime.js"),
+  );
+  try {
+    const mod = await import(file + "?t=" + Date.now());
+    assert.match(mod.classes.button, /^button_/);
+    const v = mod.override({ button: { color: "green" } });
+    assert.ok(v.css.includes("." + v.classes.button + "{color:green;}"));
+  } finally {
+    unlinkSync(file);
+  }
 });

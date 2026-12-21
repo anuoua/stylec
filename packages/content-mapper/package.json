@@ -1,0 +1,58 @@
+{
+  "name": "@stylec/content-mapper",
+  "version": "0.0.11",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "typescript": {
+    "contentMapper": {
+      "exec": [
+        "node",
+        "dist/server.js"
+      ],
+      "extensions": [
+        ".stylec.css"
+      ],
+      "compilerOptions": [],
+      "dynamicConfig": false
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@stylec/compiler": "workspace:*",
+    "csstype": "^3.2.3",
+    "vscode-jsonrpc": "^10.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anuoua/stylec.git",
+    "directory": "packages/content-mapper"
+  },
+  "homepage": "https://github.com/anuoua/stylec/tree/main/packages/content-mapper",
+  "bugs": {
+    "url": "https://github.com/anuoua/stylec/issues"
+  }
+}

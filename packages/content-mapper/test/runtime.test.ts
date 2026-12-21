@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __hash, __toDecl, __override } from "../dist/index.js";
+import { __hash, __toDecl, __override } from "../dist/runtime.js";
 
 test("__hash is deterministic", () => {
   assert.equal(__hash("hello"), __hash("hello"));
