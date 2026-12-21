@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compile } from "../dist/index.js";
+import { compile, SpanMapFeature, SpanMapKind } from "../dist/index.js";
 
 test("finds top-level classes", () => {
   assert.deepEqual(compile(".a { color: red; } .b { x: 1; }").names, ["a", "b"]);
@@ -63,24 +63,59 @@ test("no classes still yields a valid module", () => {
   assert.match(code, /classes = \{\s*\} as const/);
 });
 
-test("with filename, output ends with an inline base64 sourcemap", () => {
-  const { code, map } = compile(".a { x: 1; } .b { y: 2; }", {
-    filename: "sample.stylec.css",
-  });
-  assert.match(
-    code.trim(),
-    /\/\/# sourceMappingURL=data:application\/json;base64,[A-Za-z0-9+/=]+$/,
-  );
-  assert.ok(map);
-  const parsed = JSON.parse(map);
-  assert.equal(parsed.version, 3);
-  assert.deepEqual(parsed.sources, ["sample.stylec.css"]);
-  assert.deepEqual(parsed.names, ["a", "b"]);
-  assert.equal(parsed.sourcesContent[0], ".a { x: 1; } .b { y: 2; }");
+test("span mappings point from virtual class keys back to CSS class names", () => {
+  const source = ".button { color: red; }\n.icon { width: 16px; }";
+  const { code, spanMappings } = compile(source);
+  assert.equal(spanMappings.length, 2);
+
+  for (const [
+    virtualStart,
+    virtualLength,
+    originalStart,
+    originalLength,
+    kind,
+    features,
+  ] of spanMappings) {
+    assert.equal(kind, SpanMapKind.Alias);
+    assert.equal(
+      features,
+      SpanMapFeature.Definition | SpanMapFeature.References | SpanMapFeature.DocumentHighlights,
+    );
+    assert.equal(
+      source.slice(originalStart, originalStart + originalLength),
+      code.slice(virtualStart, virtualStart + virtualLength),
+    );
+  }
+
+  const names = spanMappings.map(([virtualStart, virtualLength, ...rest]) => ({
+    virtual: code.slice(virtualStart, virtualStart + virtualLength),
+    originalStart: rest[0],
+  }));
+  assert.deepEqual(names, [
+    { virtual: "button", originalStart: 1 },
+    { virtual: "icon", originalStart: 25 },
+  ]);
 });
 
-test("without filename, no sourcemap is emitted", () => {
-  const { code, map } = compile(".a { x: 1; }");
-  assert.ok(!code.includes("sourceMappingURL"));
-  assert.equal(map, null);
+test("quoted class names map the key contents rather than the quotes", () => {
+  const source = ".my-btn { color: red; }";
+  const { code, spanMappings } = compile(source);
+  assert.equal(spanMappings.length, 1);
+  const [virtualStart, virtualLength, originalStart, originalLength] = spanMappings[0]!;
+  assert.equal(code.slice(virtualStart - 1, virtualStart + virtualLength + 1), '"my-btn"');
+  assert.equal(source.slice(originalStart, originalStart + originalLength), "my-btn");
+});
+
+test("duplicate CSS classes only map their first occurrence", () => {
+  const source = ".a { color: red; } .a:hover { color: blue; }";
+  const { spanMappings } = compile(source);
+  assert.equal(spanMappings.length, 1);
+  assert.equal(spanMappings[0]![2], 1);
+});
+
+test("js format emits plain JavaScript", () => {
+  const { code } = compile(".a { x: 1; }", { format: "js" });
+  assert.doesNotMatch(code, /\btype\b/);
+  assert.doesNotMatch(code, /as const/);
+  assert.match(code, /export function override\(patch\)/);
 });

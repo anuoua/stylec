@@ -1,17 +1,59 @@
 # stylec
 
-Compile-time CSS-in-JS. Write normal CSS in `*.stylec.css`; the compiler emits a `*.stylec.ts` module with hashed class names, the raw CSS string, and a typed `override()` for scoped variants. There is **no injection logic** — injecting the CSS into the DOM is the framework's job.
+Compile-time CSS-in-JS for `.stylec.css` files. Write normal CSS, import it directly from TypeScript, and get hashed class names, the raw CSS string, and a typed `override()` for scoped variants. There is **no injection logic** — injecting the CSS into the DOM is the framework's job.
 
-## CLI
+TypeScript 7.1 content mappers provide types and language features for `.stylec.css` imports without generating `.stylec.ts` files. `@stylec/vite` compiles the same files to JavaScript in memory for the runtime.
 
-### Install
+## Install
 
 ```sh
-pnpm add @stylec/runtime
-pnpm add -D @stylec/cli
+pnpm add @stylec/content-mapper
+pnpm add -D @stylec/vite
 ```
 
-### Quick start
+`@stylec/content-mapper` contains both the TypeScript content mapper and the runtime used by generated modules (`@stylec/content-mapper/runtime`).
+
+## TypeScript
+
+Add the content mapper to `tsconfig.json`:
+
+```json
+{
+  "contentMappers": [
+    {
+      "package": "@stylec/content-mapper"
+    }
+  ]
+}
+```
+
+Type-check with `--runExternalCode` (required for content mappers):
+
+```sh
+tsc --noEmit --runExternalCode
+```
+
+The mapper support requires TypeScript 7.1 or newer. In VS Code, install the [TypeScript 7 extension](https://marketplace.visualstudio.com/items?itemName=TypeScriptTeam.native-preview), enable TypeScript 7, trust the workspace, and allow content mappers.
+
+## Vite
+
+```ts
+import { defineConfig } from "vite";
+import stylec from "@stylec/vite";
+
+export default defineConfig({
+  plugins: [stylec()],
+});
+```
+
+`.stylec.css` files are compiled on demand and kept in memory. Editing one invalidates its virtual module for HMR; no sibling files are written. Import the `.stylec.css` file directly and inject the exported `css` string into the DOM yourself:
+
+```ts
+import { css, classes } from "./Button.stylec.css";
+// insert `css` into the DOM yourself — stylec does no injection
+
+<button className={classes.button} />;
+```
 
 `Button.stylec.css` (normal CSS — nesting, `&`, `var()` all work):
 
@@ -24,54 +66,18 @@ pnpm add -D @stylec/cli
 }
 ```
 
-```sh
-npx stylec src --watch
-```
-
-emits `Button.stylec.ts`:
+The virtual module exports:
 
 ```ts
 export const cssHash = "<hash>";
 export const css = ".button_<hash>:hover{color:blue}...";
-export const classes: Record<ClassName, string> = { button: "button_<hash>" };
-export function override(patch) {
-  /* ... */
-}
-```
-
-Use it — stylec emits no injection logic, so you must insert the exported `css` string into the DOM yourself (e.g. via a `<style>` tag) for the styles to take effect:
-
-```ts
-import { css, classes } from "./Button.stylec.ts";
-// insert `css` into the DOM yourself — stylec does no injection
-
-<button className={classes.button} />;
-```
-
-## Vite
-
-### Install
-
-```sh
-pnpm add @stylec/runtime
-pnpm add -D @stylec/vite
-```
-
-### Config
-
-```ts
-import { defineConfig } from "vite";
-import stylec from "@stylec/vite";
-
-export default defineConfig({
-  plugins: [stylec({ include: ["src"] })],
-});
-```
-
-`include` is a list of directories (relative to the current working directory) to scan and watch; it defaults to `["src"]`. On `vite dev` and `vite build`, every `.stylec.css` under those roots is compiled to a sibling `.stylec.ts` — the same file the CLI emits. Creating or editing a `.stylec.css` recompiles it on the fly; the changed `.stylec.ts` then hot-reloads through Vite's normal pipeline. Import the emitted module and inject the `css` as in the CLI flow:
-
-```ts
-import { css, classes } from "./Button.stylec.ts";
+export const classes = { button: "button_<hash>" } as const;
+export type ClassName = keyof typeof classes;
+export function override(patch: Partial<Record<ClassName, CSSProperties>>): {
+  css: string;
+  classes: { [K in keyof typeof classes]: string };
+  cssHash: string;
+};
 ```
 
 ## Usage
@@ -81,7 +87,7 @@ import { css, classes } from "./Button.stylec.ts";
 Use `override()` to generate a variant stylesheet and inject it **in place of** the original `css`.
 
 ```ts
-import { override } from "./Button.stylec.ts";
+import { override } from "./Button.stylec.css";
 
 const { css, classes } = override({ button: { color: "green" } });
 // inject `css`, then use the variant's `classes`
@@ -93,7 +99,7 @@ const { css, classes } = override({ button: { color: "green" } });
 `cssHash` is the raw hash behind the class names — `classes.x` equals `"x_" + cssHash`, and `override()` returns its own `cssHash` for the variant. It exists as an escape hatch: `override` only emits simple `.name_hash{…}` rules, so when a complex selector buries a hashed class somewhere it can't reach (e.g. `.parent .button .child`), you can rebuild the selector yourself:
 
 ```ts
-import { cssHash, classes, override } from "./Button.stylec.ts";
+import { cssHash, classes, override } from "./Button.stylec.css";
 
 const overrideGreen = override({ button: { color: "green" } });
 // override can't override `.parent .button .child`
@@ -111,26 +117,6 @@ Use CSS custom properties in the CSS and set them upstream — no special API:
   color: var(--btn-color, red);
 }
 ```
-
-### Formatting
-
-Pass a format command to run after each generated file is written. `{path}` is replaced with the `.stylec.ts` path:
-
-```sh
-stylec src --watch --format "prettier --write {path}"
-```
-
-```ts
-stylec({ include: ["src"], format: "prettier --write {path}" });
-```
-
-Project-local binaries in `node_modules/.bin` are found automatically — no `npx` needed.
-
-## VS Code
-
-cmd-click `classes.button` in a `.stylec.ts` → jumps to the `.button` rule in the source `.stylec.css`.
-
-Install the [Stylec](https://marketplace.visualstudio.com/items?itemName=anuoua.stylec-vscode) extension.
 
 ## License
 

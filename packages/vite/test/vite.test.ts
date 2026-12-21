@@ -1,17 +1,9 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EventEmitter } from "node:events";
-import { stylec, outPath, findInputs, compileFile, compileAll } from "../dist/index.js";
-
-type FakeWatcher = EventEmitter & { add(): void };
-
-function runConfigureServer(plugin: ReturnType<typeof stylec>, watcher: FakeWatcher) {
-  (plugin.configureServer as unknown as (server: { watcher: FakeWatcher }) => void)({
-    watcher,
-  });
-}
+import { build } from "vite";
+import { isStylecFile, stylec, virtualId } from "../dist/index.js";
 
 const tmp = join(import.meta.dirname, "__vite_fixture__");
 
@@ -22,73 +14,119 @@ beforeEach(() => {
 
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
-test("outPath swaps .stylec.css -> .stylec.ts", () => {
-  assert.equal(outPath("/a/b/Foo.stylec.css"), "/a/b/Foo.stylec.ts");
+test("recognizes and maps .stylec.css files to virtual JS ids", () => {
+  assert.equal(isStylecFile("/src/Button.stylec.css"), true);
+  assert.equal(isStylecFile("/src/Button.css"), false);
+  assert.equal(virtualId("/src/Button.stylec.css"), "\0stylec:/src/Button.stylec.css.js");
 });
 
-test("findInputs walks dirs and lists only .stylec.css", () => {
-  writeFileSync(join(tmp, "a.stylec.css"), ".a { color: red; }");
-  mkdirSync(join(tmp, "sub"));
-  writeFileSync(join(tmp, "sub/b.stylec.css"), ".b { color: blue; }");
-  writeFileSync(join(tmp, "ignore.css"), "x {}");
-  const found = findInputs(tmp);
-  assert.equal(found.length, 2);
+test("resolveId resolves relative .stylec.css imports to a virtual JS module", async () => {
+  const plugin = stylec();
+  const resolveId = plugin.resolveId as (
+    this: {
+      resolve: (source: string, importer: string | undefined, options: object) => Promise<null>;
+    },
+    source: string,
+    importer: string | undefined,
+  ) => Promise<string | null>;
+
+  const result = await resolveId.call(
+    { resolve: async () => null },
+    "./Button.stylec.css",
+    "/src/App.ts",
+  );
+  assert.equal(result, virtualId("/src/Button.stylec.css"));
 });
 
-test("compileFile writes a sibling .stylec.ts with hashed classes", () => {
-  const css = join(tmp, "c.stylec.css");
-  writeFileSync(css, ".btn { color: red; }");
-  assert.equal(compileFile(css), true);
-  const out = outPath(css);
-  assert.equal(existsSync(out), true);
-  const code = readFileSync(out, "utf8");
-  assert.match(code, /export const classes/);
-  assert.match(code, /btn: "btn_/);
+test("resolveId ignores queries and non-stylec imports", async () => {
+  const plugin = stylec();
+  const resolveId = plugin.resolveId as (
+    this: { resolve: () => Promise<null> },
+    source: string,
+    importer: string | undefined,
+  ) => Promise<string | null>;
+  const context = { resolve: async () => null };
+
+  assert.equal(await resolveId.call(context, "./Button.stylec.css?raw", "/src/App.ts"), null);
+  assert.equal(await resolveId.call(context, "./Button.css", "/src/App.ts"), null);
 });
 
-test("compileAll compiles every .stylec.css under the given roots", () => {
-  writeFileSync(join(tmp, "a.stylec.css"), ".a { color: red; }");
-  mkdirSync(join(tmp, "sub"));
-  writeFileSync(join(tmp, "sub/b.stylec.css"), ".b { color: blue; }");
-  const n = compileAll([tmp]);
-  assert.equal(n, 2);
-  assert.equal(existsSync(outPath(join(tmp, "a.stylec.css"))), true);
-  assert.equal(existsSync(outPath(join(tmp, "sub/b.stylec.css"))), true);
+test("load compiles .stylec.css to plain JS in memory and watches the source", () => {
+  const css = join(tmp, "Button.stylec.css");
+  writeFileSync(css, ".button { color: red; }");
+
+  const plugin = stylec();
+  const watched: string[] = [];
+  const load = plugin.load as (
+    this: { addWatchFile: (file: string) => void },
+    id: string,
+  ) => { code: string; map: null } | null;
+
+  const result = load.call({ addWatchFile: (file) => watched.push(file) }, virtualId(css));
+  assert.ok(result);
+  assert.deepEqual(watched, [css]);
+  assert.equal(result.map, null);
+  assert.match(result.code, /export const classes = \{/);
+  assert.match(result.code, /button: "button_/);
+  assert.doesNotMatch(result.code, /as const/);
+  assert.doesNotMatch(result.code, /type CSSProperties/);
+  assert.equal(load.call({ addWatchFile() {} }, css), null);
 });
 
-test("buildStart compiles all .stylec.css under include", () => {
-  writeFileSync(join(tmp, "a.stylec.css"), ".a { color: red; }");
-  const p = stylec({ include: [tmp] });
-  (p.buildStart as (this: unknown) => void).call({});
-  assert.equal(existsSync(outPath(join(tmp, "a.stylec.css"))), true);
+test("handleHotUpdate invalidates the virtual module", () => {
+  const css = join(tmp, "Button.stylec.css");
+  writeFileSync(css, ".button { color: red; }");
+
+  const invalidated: unknown[] = [];
+  const module = { id: virtualId(css) };
+  const plugin = stylec();
+  const result = (plugin.handleHotUpdate as (ctx: unknown) => unknown[] | undefined)({
+    file: css,
+    server: {
+      moduleGraph: {
+        getModuleById: (id: string) => (id === module.id ? module : undefined),
+        invalidateModule: (m: unknown) => invalidated.push(m),
+      },
+    },
+  });
+  assert.deepEqual(result, [module]);
+  assert.deepEqual(invalidated, [module]);
 });
 
-test("configureServer recompiles on watcher change and add", async () => {
-  const css = join(tmp, "watch.stylec.css");
-  writeFileSync(css, ".x { color: red; }");
-  const watcher = Object.assign(new EventEmitter(), { add() {} });
-  const p = stylec({ include: [tmp] });
-  runConfigureServer(p, watcher);
-  writeFileSync(css, ".y { color: green; }");
-  watcher.emit("change", css);
-  await new Promise((r) => setTimeout(r, 150));
-  assert.match(readFileSync(outPath(css), "utf8"), /y: "y_/);
-  const css2 = join(tmp, "added.stylec.css");
-  writeFileSync(css2, ".z { color: blue; }");
-  watcher.emit("add", css2);
-  await new Promise((r) => setTimeout(r, 150));
-  assert.equal(existsSync(outPath(css2)), true);
-});
+test("Vite build bundles .stylec.css imports without emitting .stylec.ts", async () => {
+  const css = join(tmp, "Button.stylec.css");
+  const entry = join(tmp, "entry.ts");
+  writeFileSync(css, ".button { color: red; } .icon { width: 16px; }");
+  writeFileSync(
+    entry,
+    `import { css, classes, override } from "./Button.stylec.css";
+export const stylesheet = css;
+export const button = classes.button;
+export const variant = override({ button: { color: "green" } });`,
+  );
 
-test("configureServer ignores files outside include roots", () => {
-  const inside = join(tmp, "in.stylec.css");
-  const outside = join(tmp, "..", "out.stylec.css");
-  writeFileSync(inside, ".i { color: red; }");
-  writeFileSync(outside, ".o { color: red; }");
-  const watcher = Object.assign(new EventEmitter(), { add() {} });
-  const p = stylec({ include: [tmp] });
-  runConfigureServer(p, watcher);
-  watcher.emit("add", outside);
-  assert.equal(existsSync(outPath(outside)), false);
-  rmSync(outside, { force: true });
+  const result = await build({
+    root: tmp,
+    configFile: false,
+    logLevel: "silent",
+    plugins: [stylec()],
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry,
+        formats: ["es"],
+        fileName: "bundle",
+      },
+    },
+  });
+
+  const outputs = Array.isArray(result) ? result : [result];
+  const chunks = outputs.flatMap((output) =>
+    "output" in output ? output.output.filter((item) => item.type === "chunk") : [],
+  );
+  assert.equal(chunks.length, 1);
+  const code = chunks[0].code;
+  assert.match(code, /button_/);
+  assert.match(code, /export/);
 });

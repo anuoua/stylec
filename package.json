@@ -2,7 +2,7 @@
   "name": "stylec",
   "version": "0.0.1",
   "private": true,
-  "description": "Compile-time CSS-in-JS: .stylec.css -> .stylec.ts",
+  "description": "Compile-time CSS-in-JS for .stylec.css with TypeScript content mapper support",
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r build && pnpm -r test",
@@ -14,9 +14,8 @@
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
-    "@stylec/runtime": "workspace:*",
     "prettier": "^3.9.6",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "keywords": [],
   "author": "",

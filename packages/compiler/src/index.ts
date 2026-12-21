@@ -1,20 +1,20 @@
 import MagicString from "magic-string";
-import { findClasses, lineColAt } from "./parse.js";
-import { generate, HASH_PLACEHOLDER, type ClassInfo } from "./codegen.js";
+import { findClasses } from "./parse.js";
+import { generate, HASH_PLACEHOLDER, type ClassInfo, type OutputFormat } from "./codegen.js";
+import type { SpanMapSegment } from "./spanmap.js";
 
 export interface CompileOptions {
-  filename?: string;
+  format?: OutputFormat;
 }
 
 export interface CompileResult {
   code: string;
-  map: string | null;
   hash: string;
   names: string[];
+  spanMappings: SpanMapSegment[];
 }
 
 export function compile(source: string, options?: CompileOptions): CompileResult {
-  const filename = options?.filename;
   const { occurrences, names } = findClasses(source);
 
   const s = new MagicString(source);
@@ -28,32 +28,25 @@ export function compile(source: string, options?: CompileOptions): CompileResult
   for (const occ of occurrences) {
     if (seen.has(occ.name)) continue;
     seen.add(occ.name);
-    const pos = lineColAt(source, occ.start);
-    classes.push({ name: occ.name, line: pos.line, column: pos.column });
+    classes.push({
+      name: occ.name,
+      offset: occ.start,
+    });
   }
 
-  const { code, hash, map } = generate({
+  const { code, hash, spanMappings } = generate({
     templateBody,
     classes,
     source,
-    srcFile: filename,
+    format: options?.format,
   });
 
-  let finalCode = code;
-  let mapJson: string | null = null;
-  if (map) {
-    mapJson = JSON.stringify(map);
-    finalCode =
-      code +
-      "//# sourceMappingURL=data:application/json;base64," +
-      Buffer.from(mapJson, "utf8").toString("base64") +
-      "\n";
-  }
-
-  return { code: finalCode, map: mapJson, hash, names };
+  return { code, hash, names, spanMappings };
 }
 
 export { generate, HASH_PLACEHOLDER } from "./codegen.js";
 export { findClasses, lineColAt } from "./parse.js";
+export { SpanMapKind, SpanMapFeature } from "./spanmap.js";
 export type { ClassOccurrence, ParseResult } from "./parse.js";
-export type { CodegenInput, CodegenResult, ClassInfo } from "./codegen.js";
+export type { CodegenInput, CodegenResult, ClassInfo, OutputFormat } from "./codegen.js";
+export type { SpanMapSegment } from "./spanmap.js";

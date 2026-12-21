@@ -1,65 +1,58 @@
-import { isAbsolute, relative, resolve } from "node:path";
-import type { Plugin } from "vite";
-import {
-  compileFile,
-  compileAll as cliCompileAll,
-  findNodeModulesBin,
-  outPath,
-  findInputs,
-  type FormatConfig,
-} from "@stylec/cli";
+import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { compile } from "@stylec/compiler";
+import type { HmrContext, Plugin } from "vite";
 
-export { outPath, findInputs, compileFile };
-export type { FormatConfig };
+const VIRTUAL_PREFIX = "\0stylec:";
+const VIRTUAL_SUFFIX = ".js";
 
-export interface StylecOptions {
-  include?: string[];
-  format?: string;
+export function isStylecFile(file: string): boolean {
+  return file.endsWith(".stylec.css");
 }
 
-export function compileAll(inputs: string[], format?: FormatConfig): number {
-  let n = 0;
-  for (const input of inputs) {
-    try {
-      n += cliCompileAll(input, format);
-    } catch {
-      // input path missing — skip
-    }
-  }
-  return n;
+export function virtualId(file: string): string {
+  return VIRTUAL_PREFIX + file + VIRTUAL_SUFFIX;
 }
 
-function isInside(file: string, dir: string): boolean {
-  const rel = relative(dir, file);
-  return !!rel && !rel.startsWith("..") && !isAbsolute(rel);
+function fileFromVirtualId(id: string): string | undefined {
+  if (!id.startsWith(VIRTUAL_PREFIX) || !id.endsWith(VIRTUAL_SUFFIX)) return undefined;
+  return id.slice(VIRTUAL_PREFIX.length, -VIRTUAL_SUFFIX.length);
 }
 
-export function stylec(options?: StylecOptions): Plugin {
-  const include = options?.include ?? ["src"];
-  const format: FormatConfig | undefined = options?.format
-    ? { command: options.format, binPath: findNodeModulesBin() }
-    : undefined;
+export function stylec(): Plugin {
   return {
     name: "stylec",
     enforce: "pre",
-    buildStart() {
-      compileAll(include, format);
+
+    async resolveId(source, importer) {
+      if (source.includes("?") || !isStylecFile(source)) return null;
+
+      // Let Vite/Rollup resolve aliases and bare specifiers first.
+      const resolved = await this.resolve(source, importer, { skipSelf: true });
+      const candidate =
+        resolved?.id ??
+        (isAbsolute(source)
+          ? source
+          : resolve(importer ? dirname(importer) : process.cwd(), source));
+      if (resolved?.external || !isStylecFile(candidate)) return null;
+      return virtualId(candidate);
     },
-    configureServer(server) {
-      const roots = include.map((d) => resolve(d));
-      server.watcher.add(roots);
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const handle = (filepath: string) => {
-        if (!filepath.endsWith(".stylec.css")) return;
-        if (!roots.some((r) => isInside(filepath, r))) return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          timer = null;
-          compileFile(filepath, format);
-        }, 100);
-      };
-      server.watcher.on("add", handle);
-      server.watcher.on("change", handle);
+
+    load(id) {
+      const file = fileFromVirtualId(id);
+      if (file === undefined) return null;
+      this.addWatchFile(file);
+      const source = readFileSync(file, "utf8");
+      const { code } = compile(source, { format: "js" });
+      return { code, map: null };
+    },
+
+    handleHotUpdate(ctx: HmrContext) {
+      if (!isStylecFile(ctx.file)) return;
+      const module = ctx.server.moduleGraph.getModuleById(virtualId(ctx.file));
+      if (!module) return;
+      ctx.server.moduleGraph.invalidateModule(module);
+      return [module];
     },
   };
 }
